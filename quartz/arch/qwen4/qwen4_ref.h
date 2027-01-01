@@ -447,8 +447,9 @@ struct qr_engine {
     // the cards' partials summed into blk on both: each card adds the other's copy
     void allreduce() {
         for (int c = 0; c < 2; c++) { on(c); QR_CHECK(hipDeviceSynchronize()); }
-        QR_CHECK(hipMemcpyPeer(C[1].peer, C[1].dev, C[0].part, C[0].dev, D * 4));
-        QR_CHECK(hipMemcpyPeer(C[0].peer, C[0].dev, C[1].part, C[1].dev, D * 4));
+        // each copy issued from its source card, so it is a push
+        on(0); QR_CHECK(hipMemcpyPeer(C[1].peer, C[1].dev, C[0].part, C[0].dev, D * 4));
+        on(1); QR_CHECK(hipMemcpyPeer(C[0].peer, C[0].dev, C[1].part, C[1].dev, D * 4));
         for (int c = 0; c < 2; c++) {
             on(c);
             QR_CHECK(hipMemcpy(C[c].blk, C[c].part, D * 4, hipMemcpyDeviceToDevice));

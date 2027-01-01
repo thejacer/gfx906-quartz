@@ -127,7 +127,13 @@ inline hipError_t qz_xcopy(void * dst, int dst_card, hipStream_t s_dst,
         // hipMemcpyPeerAsync is not captured by HIP stream capture on ROCm 7.14 (it runs
         // eagerly and adds no graph node). With peer access enabled, hipMemcpyAsync(D2D)
         // takes the same P2P path and captures cleanly as a copy node.
-        e = hipMemcpyAsync(dst, src, bytes, hipMemcpyDeviceToDevice, s_src);
+        // Outside a capture: hipMemcpyPeerAsync, which names the source device and runs on
+        // the source card's stream, so the copy is a push whatever the runtime would pick
+        // for a plain device-to-device copy (a board that drops peer reads needs that).
+        hipStreamCaptureStatus cs = hipStreamCaptureStatusNone;
+        (void) hipStreamIsCapturing(s_src, &cs);
+        e = cs == hipStreamCaptureStatusNone ? hipMemcpyPeerAsync(dst, dst_dev, src, src_dev, bytes, s_src)
+                                             : hipMemcpyAsync(dst, src, bytes, hipMemcpyDeviceToDevice, s_src);
         if (e != hipSuccess || !s_dst || s_dst == s_src) return e;
         // the destination stream is ordered behind the copy too, as it is under the host
         // staging: one event per source card, re-recorded per copy (single launch thread)
@@ -151,12 +157,12 @@ inline hipError_t qz_xcopy(void * dst, int dst_card, hipStream_t s_dst,
     return e;
 }
 
-// A cross-card copy from the load path, where there is no stream to order it on: host
-// mode stages it through pinned memory, p2p keeps the runtime's own copy (the vision
-// loader has always used hipMemcpyDefault for these).
+// A cross-card copy from the load path, where there is no stream to order it on: staged
+// through host memory under either link. A device-to-device hipMemcpyDefault leaves the
+// runtime free to pick the reading side, and a board that drops peer reads crashes on one;
+// load-time copies are small enough that the bounce costs nothing that matters.
 inline hipError_t qz_xcopy_sync(void * dst, int dst_card, const void * src, int src_card, size_t bytes) {
     if (!bytes) return hipSuccess;
-    if (qz_link == QZ_LINK_P2P) return hipMemcpy(dst, src, bytes, hipMemcpyDefault);
     static std::vector<char> bounce;
     int dev0 = 0;
     (void) hipGetDevice(&dev0);
